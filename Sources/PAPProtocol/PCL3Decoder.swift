@@ -166,6 +166,10 @@ public struct PCL3Decoder: Sendable {
             isFinalPlane: Bool,
             continueGroup: (paramChar: UInt8, groupChar: UInt8)?
         )
+        /// Reading the `remaining` data bytes of any other `W` command, such as `ESC * g <n> W`.
+        case commandData(paramChar: UInt8, groupChar: UInt8, remaining: Int)
+        /// After `ESC % -`, the universal exit: PJL commands until the line that enters a language.
+        case jobLanguage
     }
 
     /// Decode a complete HP PCL3 / DeskWriter byte stream into rendered RGBA pages.
@@ -252,6 +256,8 @@ public struct PCL3Decoder: Sendable {
 
         var extractedChars: [UInt8] = []
         var rasterRowsDecoded = 0
+        /// Whether each black dot was sent twice, as 600 dots to the inch across on a page of 300.
+        var blackIsDoubled = false
         var state: ParserState = .normal
 
         /// Whether the last line feed ejected a full page and nothing has moved or printed since.
@@ -390,6 +396,7 @@ public struct PCL3Decoder: Sendable {
                 try commitPage(onPage)
             }
             colorMode = .monochrome
+            blackIsDoubled = false
             compressionMode = .uncompressed
             inRasterMode = false
             rasterWidthPixels = nil
@@ -420,7 +427,9 @@ public struct PCL3Decoder: Sendable {
                 try consumeAfterEscape(byte, onPage)
 
             case .paramGroup(let paramChar):
-                if byte >= 0x60 && byte <= 0x7E {
+                if paramChar == 0x25 && byte == 0x2D { // ESC % -12345X
+                    state = .jobLanguage
+                } else if byte >= 0x60 && byte <= 0x7E {
                     state = .paramValue(paramChar: paramChar, groupChar: byte, valueBytes: [])
                 } else if byte >= 0x40 && byte <= 0x5E {
                     // Two-byte parameterized command with no group char (e.g. `ESC ( 0U` symbol set)
@@ -453,6 +462,22 @@ public struct PCL3Decoder: Sendable {
 
             case .commentUntilCR:
                 if byte == 0x0D || byte == 0x0A {
+                    state = .normal
+                }
+
+            case .jobLanguage:
+                if byte == 0x1B {
+                    state = .escape
+                } else if byte == 0x0A {
+                    state = .normal
+                }
+
+            case .commandData(let paramChar, let groupChar, let remaining):
+                if rasterBuffer.count < PCL3Decoder.maxDeltaRowBytes { rasterBuffer.append(byte) }
+                if remaining > 1 {
+                    state = .commandData(paramChar: paramChar, groupChar: groupChar, remaining: remaining - 1)
+                } else {
+                    if (paramChar, groupChar) == (0x2A, 0x67) { configureRaster(rasterBuffer) }
                     state = .normal
                 }
 
@@ -598,6 +623,9 @@ public struct PCL3Decoder: Sendable {
             // `ESC , c A " JOB <user>\r"` and `ESC , c A " DOCUMENT <title>\r"` before `ESC E`.
             case (0x2C, 0x63) where cmd == 0x41: // , c A
                 return .commentUntilCR
+            case (_, _) where terminator == 0x57 && value.dots > 0: // the data of a command that isn't known here
+                rasterBuffer.removeAll(keepingCapacity: true)
+                return .commandData(paramChar: paramChar, groupChar: groupChar, remaining: value.dots)
             default:
                 break
             }
@@ -613,6 +641,20 @@ public struct PCL3Decoder: Sendable {
             let isRelative: Bool
         }
 
+        /// Configure Raster Data (`ESC * g <n> W`), which DeskJets of the 600 series and later take.
+        ///
+        /// Format 2 has one byte for the format, one for the number of inks, and for each ink two bytes each for the
+        /// dots to the inch across, down, and the levels of a dot. As sent by Apple's `CSW 4000 Series (AT)`
+        /// (`docs/reverse-engineering/05-printers.md` §3.5).
+        mutating func configureRaster(_ data: [UInt8]) {
+            guard data.count >= 8, data[0] == 2, data[1] == 1 || data[1] == 4, data.count >= 2 + 6 * Int(data[1]) else { return }
+            func number(at index: Int) -> Int { Int(data[index]) << 8 | Int(data[index + 1]) }
+            let across = number(at: 2), down = number(at: 4)
+            setUpRaster(groupChar: 0x74, cmd: 0x52, value: down)
+            setUpRaster(groupChar: 0x72, cmd: 0x55, value: data[1] == 4 ? -4 : 1)
+            blackIsDoubled = across == 2 * down
+        }
+
         /// Raster resolution (`ESC * t`) and raster graphics setup (`ESC * r`).
         mutating func setUpRaster(groupChar: UInt8, cmd: UInt8, value: Int) {
             switch (groupChar, cmd) {
@@ -620,6 +662,7 @@ public struct PCL3Decoder: Sendable {
                 // 600 is the highest resolution of these printers. More would only make a few bytes ask for a huge page.
                 if value >= 50 && value <= 600 {
                     dpi = value
+                    blackIsDoubled = false
                     reconfigureBlankPageIfEmpty()
                 }
 
@@ -773,7 +816,7 @@ public struct PCL3Decoder: Sendable {
             }
             // Delta rows (methods 3 and 9) copy the whole previous row for as little as one byte of input.
             guard charge(decoded.count) else { return }
-            planeBuffers[planeIdx] = decoded
+            planeBuffers[planeIdx] = blackIsDoubled && planeIdx == 0 ? PCL3Decoder.halvedWidth(decoded) : decoded
             seedRows[planeIdx] = decoded
 
             if isFinalPlane || currentPlaneIndex + 1 >= colorMode.planeCount {
@@ -892,6 +935,14 @@ public struct PCL3Decoder: Sendable {
             if rounded >= limit { return PCL3Decoder.maxCoordinate }
             if rounded <= -limit { return -PCL3Decoder.maxCoordinate }
             return Int(rounded)
+        }
+    }
+
+    /// A row with half as many dots, each black if one of the two was.
+    private static func halvedWidth(_ row: [UInt8]) -> [UInt8] {
+        stride(from: 0, to: row.count, by: 2).map { index in
+            let pair = UInt16(row[index]) << 8 | (index + 1 < row.count ? UInt16(row[index + 1]) : 0)
+            return (0..<8).reduce(0) { pair & (3 << (2 * $1)) != 0 ? $0 | 1 << $1 : $0 }
         }
     }
 

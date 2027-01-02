@@ -267,10 +267,10 @@ struct AirPrintJobRendererTests {
                 documentData: AppleURFCodec.encode([page], colorSpace: .sRGB), declaredMimeType: "image/urf",
                 title: "Footer", targetPrinterType: .colorStyleWriter4500, colorMode: color
             ).wireData)
-            // One `ESC * b 2 M` for the compression, then one command for each ink of each row.
-            let sent = job.indices.count { job[$0...].starts(with: Array("\u{1B}*b".utf8)) } - 1
-            #expect(sent == expected * (color ? 3 : 1))
-            #expect(Data(job).starts(with: Data("\u{1B}E\u{1B}&l2A\u{1B}&l0L\u{1B}*p0Y".utf8)))
+            // `ESC * b 2 B` in the setup and `ESC * b 9 M` for the compression, then one command for each ink of each row.
+            let sent = job.indices.count { job[$0...].starts(with: Array("\u{1B}*b".utf8)) } - 2
+            #expect(sent == expected * (color ? 4 : 1))
+            #expect(Data(job).range(of: Data("\u{1B}&l2A\u{1B}&l-2H".utf8)) != nil)
         }
     }
 
