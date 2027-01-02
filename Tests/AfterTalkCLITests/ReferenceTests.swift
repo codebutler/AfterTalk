@@ -32,15 +32,18 @@ struct ReferenceTests {
         #expect(mistake.exitCode == 64, "\(mistake)")
     }
 
-    @Test("Every example in the documentation uses commands and options that exist", arguments: [
-        "docs/REFERENCE.md",
-        "website/src/content/docs/docs/cli.md",
-    ])
-    func examples(path: String) async throws {
+    @Test("Every example in the documentation uses commands and options that exist")
+    func examples() async throws {
         defer { computer.remove() }
-        let help = try await computer.aft(["--experimental-dump-help"])
+        // Takes many seconds of processor time in a debug build, so it runs once for both pages.
+        let help = try await computer.aft(["--experimental-dump-help"], timeout: .seconds(240))
         let root = try JSONDecoder().decode(Help.self, from: Data(help.output.utf8)).command
+        for path in ["docs/REFERENCE.md", "website/src/content/docs/docs/cli.md"] {
+            try check(path, against: root)
+        }
+    }
 
+    private func check(_ path: String, against root: Command) throws {
         let repository = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let page = try String(contentsOf: repository.appendingPathComponent(path), encoding: .utf8)
