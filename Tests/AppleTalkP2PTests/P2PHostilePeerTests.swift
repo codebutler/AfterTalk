@@ -29,8 +29,9 @@ private func datagram(from network: UInt16, node: UInt8 = 5, protocolType: UInt8
     )
 }
 
+/// Waits up to 30 seconds, as in the other P2P tests. Connecting takes over 4 on a busy machine.
 private func poll(_ condition: @Sendable () async -> Bool) async -> Bool {
-    for _ in 0..<400 {
+    for _ in 0..<3000 {
         if await condition() { return true }
         try? await Task.sleep(for: .milliseconds(10))
     }
